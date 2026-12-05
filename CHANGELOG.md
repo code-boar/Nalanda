@@ -26,6 +26,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   every request), a wrong-typed `tags` / `collections` body (now a no-op), and a deeply
   nested JSON body (now a 400 instead of `RecursionError`). These are availability
   hardening; none was an auth bypass or secret disclosure.
+- `scripts/encode_tvdb_key.py` now warns when the key is passed as a command-line
+  argument, since that is recoverable from shell history and the process list; piping
+  it on stdin remains the history-free option.
 
 ## [0.1.2] - 2026-07-04
 
