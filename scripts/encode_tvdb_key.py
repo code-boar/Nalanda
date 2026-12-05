@@ -33,6 +33,15 @@ def main() -> int:
         return 1
     # Argument if given, else read one line from stdin (so `... < key.txt` works,
     # history-free).
+    if len(sys.argv) == 2:
+        # A command-line argument is visible in shell history and to any local
+        # user via the process list; nudge toward the history-free stdin path.
+        print(
+            "warning: a command-line argument can be recovered from shell history "
+            "and the process list; pipe the key on stdin instead (see this file's "
+            "docstring)",
+            file=sys.stderr,
+        )
     key = (sys.argv[1] if len(sys.argv) == 2 else sys.stdin.readline()).strip()
     if not key:
         print(

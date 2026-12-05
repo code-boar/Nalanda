@@ -11,6 +11,7 @@ from __future__ import annotations
 import threading
 import time
 from typing import Any, Self
+from urllib.parse import quote
 
 import niquests
 
@@ -164,6 +165,21 @@ class BaseClient:
             # longer accepts a plain dict[str, str] under its stricter stubs.
             self._session.headers.update(headers.items())
 
+    def _scrub(self, text: str) -> str:
+        """Replace default-param values (raw and percent-encoded) with ``***``.
+
+        Transport exceptions carry the full request URL -- query included --
+        and the API keys of MDBList / legacy TMDB ride in the query string, so
+        no default-param value may reach a log line verbatim. Non-secret values
+        (TMDB language/region) are scrubbed too: over-scrubbing a debug string
+        is harmless, under-scrubbing a key is not.
+        """
+        for value in self._default_params.values():
+            s = str(value)
+            if s:
+                text = text.replace(s, "***").replace(quote(s, safe=""), "***")
+        return text
+
     @property
     def session(self) -> niquests.Session:
         return self._session
@@ -211,6 +227,11 @@ class BaseClient:
                     )
                     time.sleep(wait)
                     continue
+                # The transport exception text carries the full request URL --
+                # query included -- and the API keys ride in the query string.
+                # Scrub it in place so the wrapped message AND the retained
+                # cause (rich tracebacks print the cause chain) are key-free.
+                exc.args = (self._scrub(str(exc)),)
                 raise HTTPError(f"{method} {path} failed: {exc}", url=path) from exc
 
             if not_found_ok and resp.status_code == 404:
@@ -239,7 +260,7 @@ class BaseClient:
             raise HTTPError(
                 f"{method} {path} -> HTTP {resp.status_code}",
                 status=resp.status_code,
-                url=str(resp.url),
+                url=self._scrub(str(resp.url)),
                 body=_safe_body(resp),
             )
 
@@ -289,6 +310,7 @@ class BaseClient:
                     "POST", path, params=merged or None, data=data, headers=headers
                 )
             except niquests.exceptions.RequestException as exc:
+                exc.args = (self._scrub(str(exc)),)  # scrub the cause too
                 raise HTTPError(f"POST {path} failed: {exc}", url=path) from exc
 
             if resp.ok:
@@ -312,7 +334,7 @@ class BaseClient:
             raise HTTPError(
                 f"POST {path} -> HTTP {resp.status_code}",
                 status=resp.status_code,
-                url=str(resp.url),
+                url=self._scrub(str(resp.url)),
                 body=_safe_body(resp),
             )
 

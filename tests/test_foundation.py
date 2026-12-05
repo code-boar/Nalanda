@@ -171,6 +171,69 @@ def test_request_json_does_not_retry_post_on_transport_error(monkeypatch):
     assert len(calls) == 1
 
 
+def test_transport_error_scrubs_secret_params(monkeypatch):
+    # A transport error must not carry the API key (a query-string default param)
+    # into the HTTPError message OR the retained cause, since both can reach logs.
+    import time
+
+    import niquests
+    import pytest
+
+    from nalanda.http import BaseClient, HTTPError
+
+    secret = "s3cr3t/key"  # a char that forces percent-encoding too
+    client = BaseClient("https://example.test", params={"apikey": secret})
+
+    def fake_request(method, path, **kwargs):
+        # niquests/urllib3 embed the full request URL -- query included -- in the
+        # message; the key can appear raw or percent-encoded.
+        raise niquests.exceptions.ConnectionError(
+            "Max retries exceeded with url: /x?apikey=s3cr3t/key and s3cr3t%2Fkey"
+        )
+
+    monkeypatch.setattr(client._session, "request", fake_request)
+    monkeypatch.setattr(time, "sleep", lambda *_: None)
+    with pytest.raises(HTTPError) as ei:
+        client.request_json("POST", "/x")
+    assert secret not in str(ei.value)
+    assert "s3cr3t%2Fkey" not in str(ei.value)
+    # the `from exc` cause chain must be scrubbed as well (rich prints it)
+    assert secret not in str(ei.value.__cause__)
+    assert "s3cr3t%2Fkey" not in str(ei.value.__cause__)
+
+
+def test_error_url_field_is_scrubbed(monkeypatch):
+    # The stored HTTPError.url (from a non-OK response) must not carry the key.
+    import pytest
+
+    from nalanda.http import BaseClient, HTTPError
+
+    class _Resp:
+        status_code = 500
+        ok = False
+        content = b""
+        url = "https://example.test/x?apikey=s3cr3t%2Fkey"
+        text = ""
+
+    client = BaseClient("https://example.test", params={"apikey": "s3cr3t/key"})
+    monkeypatch.setattr(client._session, "request", lambda *a, **k: _Resp())
+    with pytest.raises(HTTPError) as ei:
+        client.request_json("POST", "/x")  # POST: not replayed on 5xx -> raises once
+    assert "s3cr3t" not in (ei.value.url or "")
+
+
+def test_setup_logging_silences_urllib3_retry_loggers():
+    # urllib3's retry WARNING carries the full URL (query included); setup_logging
+    # must silence those loggers so the key can't reach the log stream.
+    import logging
+
+    from nalanda.logging import setup_logging
+
+    setup_logging()
+    assert logging.getLogger("urllib3.connectionpool").level == logging.ERROR
+    assert logging.getLogger("urllib3.util.retry").level == logging.ERROR
+
+
 def test_request_json_retries_post_on_429(monkeypatch):
     import time
 

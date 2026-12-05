@@ -76,8 +76,12 @@ def resolve_scope(
     for key in ("movie", "series"):
         node = body.get(key)
         if isinstance(node, dict):
-            tags += node.get("tags") or []
-    tags += body.get("tags") or []
+            node_tags = node.get("tags")
+            if isinstance(node_tags, list):  # wrong-typed values are ignored
+                tags += node_tags
+    top_tags = body.get("tags")
+    if isinstance(top_tags, list):
+        tags += top_tags
     matched = {
         tag_to_collection[t.casefold()]
         for t in tags
@@ -87,7 +91,9 @@ def resolve_scope(
         return matched
     cols = body.get("collections")
     if isinstance(cols, list):
-        valid = {c for c in cols if c in collection_names}
+        # The isinstance check also guards the set lookup: an unhashable item
+        # (e.g. a nested list) would raise TypeError there.
+        valid = {c for c in cols if isinstance(c, str) and c in collection_names}
         if valid:
             return valid
     return None
@@ -293,7 +299,16 @@ class _Handler(BaseHTTPRequestHandler):
             )
             self._send(503, {"error": "webhook disabled"})
             return
-        if not hmac.compare_digest(self.headers.get(TOKEN_HEADER, ""), ctx.secret):
+        # compare_digest(str, str) raises TypeError on non-ASCII input, and
+        # http.client decodes header bytes as latin-1, so any byte >= 0x80 in
+        # the token would otherwise abort the connection. Compare UTF-8 bytes
+        # instead: any token gets a plain 401, and a misconfigured non-ASCII
+        # WEBHOOK_SECRET can't break every request.
+        token = self.headers.get(TOKEN_HEADER, "")
+        if not hmac.compare_digest(
+            token.encode("utf-8", "surrogateescape"),
+            ctx.secret.encode("utf-8", "surrogateescape"),
+        ):
             log.warning(
                 "%s %s -> 401 (bad token) from %s",
                 _log_safe(self.command),
@@ -315,7 +330,10 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(raw) if raw else {}
             if not isinstance(body, dict):
                 raise ValueError
-        except ValueError, json.JSONDecodeError:
+        except ValueError, json.JSONDecodeError, RecursionError:
+            # RecursionError: a deeply nested body (hundreds of KiB of '[')
+            # blows the recursion limit inside json.loads; answer 400 instead
+            # of aborting the connection.
             self._send(400, {"error": "invalid json"})
             return
 
