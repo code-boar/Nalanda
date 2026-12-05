@@ -439,6 +439,93 @@ def test_post_bad_token_log_neutralizes_control_chars_in_method(monkeypatch):
     assert "\n" not in lines[0] and "INJECTED" in lines[0]
 
 
+def _quiet_log(monkeypatch):
+    """Replace the server logger with no-ops so do_POST branches don't print."""
+    from types import SimpleNamespace
+
+    import nalanda.server as srv
+
+    monkeypatch.setattr(
+        srv,
+        "log",
+        SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None),
+    )
+
+
+def _handler(secret, path="/trigger", token=None, body=b""):
+    """A _Handler wired just enough to drive do_POST() offline."""
+    import io
+    from types import SimpleNamespace
+
+    import nalanda.server as srv
+
+    h = srv._Handler.__new__(srv._Handler)
+    h.server = SimpleNamespace(
+        _ctx=SimpleNamespace(
+            secret=secret,
+            collection_names=NAMES,
+            tag_to_collection=T2C,
+            coordinator=None,  # only reached for a matched scope; tests avoid it
+        )
+    )
+    h.client_address = ("127.0.0.1", 0)
+    h.command = "POST"
+    h.path = path
+    headers = {}
+    if token is not None:
+        headers[srv.TOKEN_HEADER] = token
+    if body:
+        headers["Content-Length"] = str(len(body))
+    h.headers = headers
+    h.rfile = io.BytesIO(body)
+    sent: list = []
+    h._send = lambda status, payload=None: sent.append((status, payload))
+    return h, sent
+
+
+def test_wrong_typed_tag_and_collection_values_are_noop():
+    # A wrong-typed value must not raise (it used to abort the connection with a
+    # TypeError); it resolves to "no match" like any unrecognised body.
+    assert rs({"movie": {"tags": 5}}) is None  # int tags -> ignored
+    assert rs({"tags": 5}) is None
+    assert rs({"collections": [[]]}) is None  # unhashable item -> ignored
+    assert rs({"collections": [5, None]}) is None  # non-string items -> ignored
+    # well-formed bodies still resolve
+    assert rs({"movie": {"tags": ["nalanda-alpha"]}}) == {"Alpha"}
+    assert rs({"collections": ["Gamma", "Nope"]}) == {"Gamma"}
+
+
+def test_post_nonascii_token_returns_401_not_crash(monkeypatch):
+    # http.client decodes header bytes as latin-1, so any byte >= 0x80 in the
+    # token becomes a non-ASCII str. compare_digest(str, str) used to raise
+    # TypeError on that (aborting the connection); now it is a plain 401.
+    _quiet_log(monkeypatch)
+    h, sent = _handler(secret="realsecret", token="\u00ff\u00fe")
+    h.do_POST()  # must not raise
+    assert sent == [(401, {"error": "unauthorized"})]
+
+
+def test_post_nonascii_secret_still_authenticates(monkeypatch):
+    # A misconfigured non-ASCII WEBHOOK_SECRET used to make compare_digest raise
+    # on EVERY request (bricking the webhook). Byte comparison fixes it: the
+    # correct token still matches, and an empty body is a 204 no-op.
+    _quiet_log(monkeypatch)
+    secret = "s\u00fcre"  # non-ASCII
+    h, sent = _handler(secret=secret, token=secret)
+    h.do_POST()  # must not raise
+    assert sent == [(204, None)]
+
+
+def test_post_deeply_nested_json_returns_400(monkeypatch):
+    # A deeply nested body (e.g. ~500 KiB of '[') blows the recursion limit
+    # inside json.loads. That RecursionError must become a plain 400, not an
+    # aborted connection. Stays under the 1 MiB MAX_BODY cap.
+    _quiet_log(monkeypatch)
+    h, sent = _handler(secret="realsecret", token="realsecret", body=b"[" * 500_000)
+    h.do_POST()  # must not raise RecursionError
+    assert sent == [(400, {"error": "invalid json"})]
+
+
 def test_coordinator_routes_metadata_kind():
     # The daemon relies on TriggerCoordinator dispatching a registered "metadata"
     # kind to its own runner (kinds run sequentially under one lock).

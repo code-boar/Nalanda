@@ -18,6 +18,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   app logs its own retries). A transport error or connection retry to MDBList or TMDB
   no longer writes the key to the log stream.
 
+### Fixed
+
+- Hardened the webhook daemon against crafted input that used to abort the request
+  connection: a non-ASCII `X-Nalanda-Token` header (now compared as UTF-8 bytes, so it
+  gets a plain 401, and a misconfigured non-ASCII `WEBHOOK_SECRET` no longer breaks
+  every request), a wrong-typed `tags` / `collections` body (now a no-op), and a deeply
+  nested JSON body (now a 400 instead of `RecursionError`). These are availability
+  hardening; none was an auth bypass or secret disclosure.
+
 ## [0.1.2] - 2026-07-04
 
 ### Security
