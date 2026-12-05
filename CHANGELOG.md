@@ -5,6 +5,19 @@ All notable changes to Nalanda are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- MDBList and legacy TMDB v3 API keys could reach the daemon's logs. Both clients send
+  their key as a URL query parameter, and niquests/urllib3 put the full request URL —
+  query included — into transport-error text and into their own retry log lines. Two
+  changes close this: transport-error wrapping now scrubs default-parameter values
+  (raw and percent-encoded) from the message and from the retained cause, and the
+  `urllib3.connectionpool` / `urllib3.util.retry` loggers are silenced at startup (the
+  app logs its own retries). A transport error or connection retry to MDBList or TMDB
+  no longer writes the key to the log stream.
+
 ## [0.1.2] - 2026-07-04
 
 ### Security

@@ -13,6 +13,14 @@ _CONFIGURED = False
 def setup_logging(level: int | str = logging.INFO) -> None:
     """Configure root logging with a rich handler. Idempotent."""
     global _CONFIGURED
+    # niquests/urllib3 retry WARNINGs carry the full request URL -- query
+    # included -- and Nalanda's API keys ride in the query string (MDBList
+    # apikey, TMDB v3 api_key). Silence those loggers so a connection retry
+    # can't write the key to the log stream at the default level; the app
+    # logs its own retries in nalanda.http. Set before the _CONFIGURED gate so
+    # repeated calls keep enforcing it.
+    for _noisy in ("urllib3.connectionpool", "urllib3.util.retry"):
+        logging.getLogger(_noisy).setLevel(logging.ERROR)
     if _CONFIGURED:
         return
     # Windows consoles default to a legacy code page (e.g. cp1252); force UTF-8 so
